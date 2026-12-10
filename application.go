@@ -3,6 +3,7 @@ package golly
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -100,6 +101,7 @@ type Application struct {
 	state atomic.Uint32
 
 	shutdownWait time.Duration
+	shuttingDown atomic.Bool   // set by the one Shutdown call that does the work
 	done         chan struct{} // closed when Shutdown() fully completes
 
 	services map[string]Service
@@ -236,25 +238,25 @@ func (a *Application) Fatal(err error) {
 }
 
 // Shutdown runs the full shutdown lifecycle:
-//  1. Stop all running services (with per-service timeout)
-//  2. Deinitialize all plugins (flush queued jobs, close DB connections, etc.)
-//  3. Dispatch ApplicationShutdown event + afterDeinitialize hooks
+//  1. Enter StateShutdown: the default /status route answers 503 from here on
+//  2. Stop all running services concurrently, letting them drain in-flight
+//     work until the shutdown.timeout deadline (default 25s)
+//  3. Deinitialize all plugins (drain queues such as projections)
+//  4. Dispatch ApplicationShutdown event + afterDeinitialize hooks (close
+//     shared resources such as the DB pool and Kafka producer)
 //
-// Steps 1-3 are skipped if the app never reached StateInitialized (e.g. bad
+// Steps 2-4 are skipped if the app never reached StateInitialized (e.g. bad
 // CLI command, startup error) to avoid nil-pointer panics in plugin hooks.
 //
 // Shutdown is safe to call concurrently. The first call performs the work;
 // subsequent callers block until the first completes, then return.
 func (a *Application) Shutdown() {
-	if a.State() == StateShutdown {
-		for {
-			select {
-			case <-a.done:
-				return
-			case <-time.After(a.shutdownWait):
-				return
-			}
+	if a.State() == StateShutdown || !a.shuttingDown.CompareAndSwap(false, true) {
+		select {
+		case <-a.done:
+		case <-time.After(max(a.shutdownWait, a.shutdownTimeout())):
 		}
+		return
 	}
 
 	// Capture pre-shutdown state before we transition — used to decide
@@ -268,17 +270,19 @@ func (a *Application) Shutdown() {
 		return
 	}
 
-	// 1. Stop all running services
-	stopRunningServices(a)
+	// 2. Stop all running services
+	ctx, cancel := context.WithTimeout(context.Background(), a.shutdownTimeout())
+	defer cancel()
+	stopRunningServices(ctx, a)
 
-	// 2. Deinitialize plugins (flush queued work, close connections, etc.)
+	// 3. Deinitialize plugins (flush queued work, close connections, etc.)
 	if a.plugins != nil {
 		if err := a.plugins.deinitialize(a); err != nil {
 			a.logger.WithError(err).Error("error deinitializing plugins")
 		}
 	}
 
-	// 3. Dispatch shutdown event + after-deinit hooks
+	// 4. Dispatch shutdown event + after-deinit hooks
 	a.events.Dispatch(
 		WithApplication(context.Background(), a),
 		ApplicationShutdown{})
@@ -288,6 +292,21 @@ func (a *Application) Shutdown() {
 	}
 
 	close(a.done)
+}
+
+// defaultShutdownTimeout leaves headroom for plugin teardown inside the
+// Kubernetes default terminationGracePeriodSeconds of 30s.
+const defaultShutdownTimeout = 25 * time.Second
+
+// shutdownTimeout is how long services may drain on shutdown, from the
+// shutdown.timeout config key (env SHUTDOWN_TIMEOUT).
+func (a *Application) shutdownTimeout() time.Duration {
+	if a.config != nil {
+		if d := a.config.GetDuration("shutdown.timeout"); d > 0 {
+			return d
+		}
+	}
+	return defaultShutdownTimeout
 }
 
 // RegisterInitializer registers an initializer with the application.
@@ -413,7 +432,16 @@ func ResetTestApp() {
 	app.Swap(nil)
 }
 
+// renderStatus is the default readiness route. It answers 503 once shutdown
+// has begun so load balancers stop routing before the listener closes.
 func renderStatus(ctx *WebContext) {
+	if a := ctx.Application(); a != nil && a.State() == StateShutdown {
+		ctx.ResponseHeaders().Set("Content-Type", "application/json")
+		ctx.Response().WriteHeader(http.StatusServiceUnavailable)
+		_, _ = ctx.Response().Write([]byte(`{"status":"shutting_down"}`))
+		return
+	}
+
 	ctx.RenderJSON(map[string]string{
 		"status": "ok",
 	})

@@ -64,7 +64,8 @@ func Command(command CLICommand) func(cmd *cobra.Command, args []string) {
 		a := app.Load()
 		if a == nil {
 			fmt.Println("Error: application not initialized")
-			a.Fatal(ErrorAppNotInitialized)
+			Fatal(ErrorAppNotInitialized)
+			return
 		}
 
 		err := command(a, cmd, args)

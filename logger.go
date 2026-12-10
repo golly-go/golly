@@ -576,7 +576,7 @@ func (l *Logger) writeEntry(e *Entry) {
 	// Format into e.buffer
 	if err := formatter.FormatInto(e); err != nil {
 		l.mu.Lock()
-		fmt.Fprintf(out, "Failed to format log: %v\n", err)
+		_, _ = fmt.Fprintf(out, "Failed to format log: %v\n", err)
 		l.mu.Unlock()
 		e.Release()
 		return

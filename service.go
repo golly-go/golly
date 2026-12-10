@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
 
 	"golang.org/x/sync/errgroup"
 
@@ -164,9 +167,28 @@ func StartService(app *Application, service Service) error {
 	return service.Start()
 }
 
+// GracefulStopper is implemented by services that drain in-flight work on
+// stop. Application shutdown calls StopContext instead of Stop; ctx expires at
+// the shutdown deadline (shutdown.timeout), after which the service should
+// abandon remaining work and return.
+type GracefulStopper interface {
+	StopContext(ctx context.Context) error
+}
+
 // StopService stops a specific service and emits the ServiceStopped event
 func StopService(app *Application, service Service) error {
+	return stopService(app, service, service.Stop)
+}
 
+// stopServiceContext stops service like StopService, preferring StopContext.
+func stopServiceContext(ctx context.Context, app *Application, service Service) error {
+	if g, ok := service.(GracefulStopper); ok {
+		return stopService(app, service, func() error { return g.StopContext(ctx) })
+	}
+	return stopService(app, service, service.Stop)
+}
+
+func stopService(app *Application, service Service, stop func() error) error {
 	if !service.IsRunning() {
 		return nil
 	}
@@ -180,7 +202,7 @@ func StopService(app *Application, service Service) error {
 
 	app.logger.Opt().Str("service", name).Trace("Stopping service")
 
-	if err := service.Stop(); err != nil {
+	if err := stop(); err != nil {
 		return fmt.Errorf("error stopping service %s: %w", name, err)
 	}
 
@@ -191,31 +213,51 @@ func StopService(app *Application, service Service) error {
 	return nil
 }
 
-// stopRunningServices stops all running services with a per-service timeout.
-func stopRunningServices(app *Application) {
-	const stopTimeout = 10 * time.Second
+// stopRunningServices stops every running service concurrently and waits for
+// them until ctx is done. Services still stopping at the deadline are logged
+// and left behind so shutdown can continue.
+func stopRunningServices(ctx context.Context, app *Application) {
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		pending = map[string]struct{}{}
+	)
 
-	for _, svc := range app.services {
-
+	for _, svc := range app.Services() {
 		if !svc.IsRunning() {
 			continue
 		}
 
 		name := getServiceName(svc)
+		mu.Lock()
+		pending[name] = struct{}{}
+		mu.Unlock()
 
-		done := make(chan error, 1)
+		wg.Add(1)
 		go func() {
-			done <- StopService(app, svc)
-		}()
-
-		select {
-		case err := <-done:
-			if err != nil {
+			defer wg.Done()
+			if err := stopServiceContext(ctx, app, svc); err != nil {
 				app.logger.Error(err)
 			}
-		case <-time.After(stopTimeout):
-			app.logger.Warnf("timeout stopping service %s after %s", name, stopTimeout)
-		}
+			mu.Lock()
+			delete(pending, name)
+			mu.Unlock()
+		}()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		mu.Lock()
+		names := slices.Sorted(maps.Keys(pending))
+		mu.Unlock()
+		app.logger.Warnf("shutdown timeout: services still stopping: %s", strings.Join(names, ", "))
 	}
 }
 

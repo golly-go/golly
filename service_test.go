@@ -184,7 +184,7 @@ func TestServiceLifecycle(t *testing.T) {
 		svc.running = true
 		svc.mu.Unlock()
 		testApp.services["lifecycle"] = svc
-		stopRunningServices(testApp)
+		stopRunningServices(context.Background(), testApp)
 		assert.False(t, svc.IsRunning())
 	})
 
@@ -192,7 +192,7 @@ func TestServiceLifecycle(t *testing.T) {
 		failSvc := &failingStopService{running: true}
 		testApp.services["fail"] = failSvc
 		// This should just log the error and continue
-		stopRunningServices(testApp)
+		stopRunningServices(context.Background(), testApp)
 	})
 
 	t.Run("StartService_InitializeError", func(t *testing.T) {

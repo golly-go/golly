@@ -85,7 +85,7 @@ func (s *Service) Initialize(app *golly.Application) error {
 	// Start from app-config defaults, then overlay anything the ConfigFunc provides.
 	opts := defaultOptions(app)
 
-	if s.ServiceConfig.HasConfigFunc() {
+	if s.HasConfigFunc() {
 		override, err := s.Resolve(app, opts)
 		if err != nil {
 			return err
@@ -167,15 +167,20 @@ func (s *Service) Start() error {
 
 // Stop gracefully shuts down the server within 10 seconds.
 func (s *Service) Stop() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	return s.StopContext(ctx)
+}
+
+// StopContext drains the server until ctx is done; see golly.DrainHTTPServer.
+func (s *Service) StopContext(ctx context.Context) error {
 	if !s.running.Load() {
 		return nil
 	}
 	s.app.Logger().Trace("shutting down http2 server")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	return s.server.Shutdown(ctx)
+	return golly.DrainHTTPServer(ctx, s.app, s.server)
 }
 
 // ServeHTTP delegates to golly's router.

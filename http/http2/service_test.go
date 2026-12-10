@@ -100,7 +100,7 @@ func TestHTTP2Service_StartStop(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	addr := ln.Addr().String()
-	ln.Close()
+	_ = ln.Close()
 
 	svc := svchttp2.New()
 	svc.Configure(func(_ *golly.Application) (svchttp2.Options, error) {
@@ -128,7 +128,7 @@ func TestHTTP2Service_StartStop(t *testing.T) {
 
 	resp, err := client.Get(fmt.Sprintf("https://%s/ping", addr))
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, "HTTP/2.0", resp.Proto, "expected HTTP/2 via ALPN")
@@ -164,7 +164,7 @@ func generateSelfSignedCert(t *testing.T) (certFile, keyFile string) {
 	cf, err := os.CreateTemp(t.TempDir(), "cert*.pem")
 	require.NoError(t, err)
 	require.NoError(t, pem.Encode(cf, &pem.Block{Type: "CERTIFICATE", Bytes: certDER}))
-	cf.Close()
+	_ = cf.Close()
 
 	keyDER, err := x509.MarshalECPrivateKey(priv)
 	require.NoError(t, err)
@@ -172,7 +172,7 @@ func generateSelfSignedCert(t *testing.T) (certFile, keyFile string) {
 	kf, err := os.CreateTemp(t.TempDir(), "key*.pem")
 	require.NoError(t, err)
 	require.NoError(t, pem.Encode(kf, &pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
-	kf.Close()
+	_ = kf.Close()
 
 	return cf.Name(), kf.Name()
 }

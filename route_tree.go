@@ -587,11 +587,11 @@ func renderRoutes(c *WebContext) {
 	var buf strings.Builder
 	w := tabwriter.NewWriter(&buf, 0, 0, 3, ' ', 0)
 
-	fmt.Fprintln(w, "METHOD\tPATH\tDESCRIPTION\tQUERY\tINPUT\tOUTPUT")
+	_, _ = fmt.Fprintln(w, "METHOD\tPATH\tDESCRIPTION\tQUERY\tINPUT\tOUTPUT")
 	for _, line := range lines {
-		fmt.Fprintln(w, line)
+		_, _ = fmt.Fprintln(w, line)
 	}
-	w.Flush()
+	_ = w.Flush()
 
 	c.WithStatus(http.StatusOK).RenderText(buf.String())
 }

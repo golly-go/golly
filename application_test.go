@@ -3,9 +3,15 @@ package golly
 import (
 	"context"
 	"errors"
+	"net/http"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // Mocks and Helpers
@@ -720,4 +726,198 @@ func TestShutdownMultipleTimes(t *testing.T) {
 	// Should only dispatch once
 	assert.Equal(t, 1, shutdownCount)
 	assert.Equal(t, StateShutdown, app.State())
+}
+
+// drainService records how it was stopped. When block is set, StopContext
+// waits for ctx instead of returning.
+type drainService struct {
+	name    string
+	log     *eventLog
+	block   bool
+	running atomic.Bool
+	stopCtx chan context.Context
+}
+
+func newDrainService(name string, log *eventLog) *drainService {
+	s := &drainService{name: name, log: log, stopCtx: make(chan context.Context, 1)}
+	s.running.Store(true)
+	return s
+}
+
+func (s *drainService) Name() string    { return s.name }
+func (s *drainService) Start() error    { return nil }
+func (s *drainService) IsRunning() bool { return s.running.Load() }
+func (s *drainService) Stop() error {
+	s.log.add("stop:" + s.name)
+	s.running.Store(false)
+	return nil
+}
+func (s *drainService) StopContext(ctx context.Context) error {
+	s.stopCtx <- ctx
+	if s.block {
+		<-ctx.Done()
+	}
+	s.log.add("stopctx:" + s.name)
+	s.running.Store(false)
+	return nil
+}
+
+type drainPlugin struct{ log *eventLog }
+
+func (*drainPlugin) Name() string                           { return "drain" }
+func (*drainPlugin) Initialize(*Application) error          { return nil }
+func (p *drainPlugin) Deinitialize(*Application) error      { p.log.add("deinit"); return nil }
+func (p *drainPlugin) AfterDeinitialize(*Application) error { p.log.add("afterdeinit"); return nil }
+
+type eventLog struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (l *eventLog) add(e string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.events = append(l.events, e)
+}
+
+func (l *eventLog) all() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.events)
+}
+
+func TestShutdown_DrainsServicesBeforePlugins(t *testing.T) {
+	log := &eventLog{}
+	svc := newDrainService("svc", log)
+
+	app, err := NewTestApplication(Options{Services: []Service{svc}, Plugins: []Plugin{&drainPlugin{log: log}}})
+	require.NoError(t, err)
+	t.Cleanup(ResetTestApp)
+	app.changeState(StateRunning)
+
+	app.Shutdown()
+
+	assert.Equal(t, []string{"stopctx:svc", "deinit", "afterdeinit"}, log.all())
+
+	ctx := <-svc.stopCtx
+	deadline, ok := ctx.Deadline()
+	require.True(t, ok, "StopContext must receive the shutdown deadline")
+	assert.WithinDuration(t, time.Now().Add(defaultShutdownTimeout), deadline, defaultShutdownTimeout)
+}
+
+func TestShutdown_StopsServicesConcurrently(t *testing.T) {
+	// Each service waits in StopContext until the other has entered too; a
+	// sequential stop would hold the first until the deadline.
+	var entered sync.WaitGroup
+	entered.Add(2)
+	bothEntered := make(chan struct{})
+	go func() { entered.Wait(); close(bothEntered) }()
+
+	var concurrent atomic.Int32
+	mk := func(name string) Service {
+		return &funcStopService{name: name, stop: func(ctx context.Context) error {
+			entered.Done()
+			select {
+			case <-bothEntered:
+				concurrent.Add(1)
+			case <-ctx.Done():
+			}
+			return nil
+		}}
+	}
+
+	app, err := NewTestApplication(Options{Services: []Service{mk("a"), mk("b")}})
+	require.NoError(t, err)
+	t.Cleanup(ResetTestApp)
+	app.Config().Set("shutdown.timeout", "10s")
+	app.changeState(StateRunning)
+
+	app.Shutdown()
+
+	assert.Equal(t, int32(2), concurrent.Load())
+}
+
+func TestShutdown_TimeoutBoundsServiceStop(t *testing.T) {
+	log := &eventLog{}
+	draining := newDrainService("draining", log)
+	draining.block = true
+
+	// stuck ignores its context entirely; shutdown must not wait for it.
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	stuck := &funcStopService{name: "stuck", stop: func(context.Context) error { <-release; return nil }}
+
+	app, err := NewTestApplication(Options{
+		Services: []Service{draining, stuck},
+		Plugins:  []Plugin{&drainPlugin{log: log}},
+	})
+	require.NoError(t, err)
+	t.Cleanup(ResetTestApp)
+	app.Config().Set("shutdown.timeout", "10ms")
+	app.changeState(StateRunning)
+
+	app.Shutdown()
+
+	ctx := <-draining.stopCtx
+	assert.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+	assert.Contains(t, log.all(), "afterdeinit", "plugins are torn down after the deadline")
+}
+
+func TestShutdown_ConcurrentCallsRunOnce(t *testing.T) {
+	app, err := NewTestApplication(Options{})
+	require.NoError(t, err)
+	t.Cleanup(ResetTestApp)
+	app.changeState(StateRunning)
+
+	var shutdowns atomic.Int32
+	app.On(EventShutdown, func(context.Context, any) { shutdowns.Add(1) })
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			app.Shutdown()
+		}()
+	}
+	wg.Wait()
+
+	assert.Equal(t, int32(1), shutdowns.Load())
+}
+
+func TestShutdownTimeout(t *testing.T) {
+	app := NewApplication(Options{})
+	assert.Equal(t, defaultShutdownTimeout, app.shutdownTimeout())
+
+	app.Config().Set("shutdown.timeout", "40s")
+	assert.Equal(t, 40*time.Second, app.shutdownTimeout())
+}
+
+func TestRenderStatus_FailsReadinessOnShutdown(t *testing.T) {
+	h := NewTestHarness(Options{})
+	t.Cleanup(ResetTestApp)
+	h.App.changeState(StateRunning)
+
+	h.Get("/status").Send().AssertStatus(t, http.StatusOK)
+
+	h.App.Shutdown()
+
+	h.Get("/status").Send().
+		AssertStatus(t, http.StatusServiceUnavailable).
+		AssertBodyContains(t, "shutting_down")
+}
+
+type funcStopService struct {
+	name    string
+	stop    func(context.Context) error
+	stopped atomic.Bool
+}
+
+func (s *funcStopService) Name() string    { return s.name }
+func (s *funcStopService) Start() error    { return nil }
+func (s *funcStopService) Stop() error     { return s.StopContext(context.Background()) }
+func (s *funcStopService) IsRunning() bool { return !s.stopped.Load() }
+func (s *funcStopService) StopContext(ctx context.Context) error {
+	defer s.stopped.Store(true)
+	return s.stop(ctx)
 }

@@ -126,15 +126,20 @@ func (s *Service) Start() error {
 
 // Stop gracefully shuts down the server within 10 seconds.
 func (s *Service) Stop() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	return s.StopContext(ctx)
+}
+
+// StopContext drains the server until ctx is done; see golly.DrainHTTPServer.
+func (s *Service) StopContext(ctx context.Context) error {
 	if !s.running.Load() {
 		return nil
 	}
 	s.app.Logger().Trace("shutting down h2c server")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	return s.server.Shutdown(ctx)
+	return golly.DrainHTTPServer(ctx, s.app, s.server)
 }
 
 // ServeHTTP delegates to golly's router.

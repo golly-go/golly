@@ -201,7 +201,7 @@ func (c *Context) Cache() *DataLoader {
 	var loader *DataLoader
 	var attach *Context
 
-	var current context.Context = c.parent
+	current := c.parent
 	for range maxContextTreeWalk {
 		if current == nil {
 			break
@@ -243,7 +243,7 @@ func (c *Context) Application() *Application {
 	}
 
 	// Walk up parent chain iteratively to find application
-	var current context.Context = c.parent
+	current := c.parent
 walk:
 	for range maxContextTreeWalk {
 		if current == nil {

@@ -80,7 +80,7 @@ func paramsFromAny(v any, source ParamSource) RouteParamSet {
 		return nil
 	}
 
-	if t.Kind() == reflect.Ptr {
+	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 

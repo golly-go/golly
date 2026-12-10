@@ -2,6 +2,7 @@ package golly
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -54,11 +55,11 @@ func (ws *WebService) Commands() []*cobra.Command {
 				sort.Strings(lines)
 
 				w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-				fmt.Fprintln(w, "METHOD\tPATH\tDESCRIPTION\tQUERY\tINPUT\tOUTPUT")
+				_, _ = fmt.Fprintln(w, "METHOD\tPATH\tDESCRIPTION\tQUERY\tINPUT\tOUTPUT")
 				for _, line := range lines {
-					fmt.Fprintln(w, line)
+					_, _ = fmt.Fprintln(w, line)
 				}
-				w.Flush()
+				_ = w.Flush()
 				return nil
 			}),
 		},
@@ -76,19 +77,23 @@ func (ws *WebService) Start() error {
 	return nil
 }
 
+// Stop drains the server for up to 10 seconds. Application shutdown uses
+// StopContext with the shutdown deadline instead.
 func (ws *WebService) Stop() error {
-	if ws.running.Load() {
-		ws.application.logger.Trace("shutting down webserver")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	return ws.StopContext(ctx)
+}
 
-		if err := ws.server.Shutdown(ctx); err != nil {
-			return err
-		}
+// StopContext drains the server until ctx is done; see DrainHTTPServer.
+func (ws *WebService) StopContext(ctx context.Context) error {
+	if !ws.running.Load() {
+		return nil
 	}
 
-	return nil
+	ws.application.logger.Trace("shutting down webserver")
+	return DrainHTTPServer(ctx, ws.application, ws.server)
 }
 
 func (ws *WebService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -108,3 +113,28 @@ func bindFromConfig(a *Application, fullBindEnv, portEnv string) string {
 }
 
 var _ Service = (*WebService)(nil)
+
+// DrainHTTPServer gracefully stops server for application shutdown. It keeps
+// serving for shutdown.drain_delay (env SHUTDOWN_DRAIN_DELAY, default 0), while
+// the default /status route answers 503, so load balancers stop routing before
+// the listener closes. It then stops accepting connections and waits for
+// in-flight requests until ctx is done, when remaining connections are closed.
+func DrainHTTPServer(ctx context.Context, app *Application, server *http.Server) error {
+	if delay := app.config.GetDuration("shutdown.drain_delay"); delay > 0 {
+		app.logger.Infof("draining: serving for %s before closing the listener", delay)
+
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+		}
+	}
+
+	err := server.Shutdown(ctx)
+	if err != nil && ctx.Err() != nil {
+		app.logger.Warnf("shutdown timeout: closing in-flight HTTP connections")
+		return errors.Join(err, server.Close())
+	}
+	return err
+}

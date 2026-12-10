@@ -85,7 +85,7 @@ func TestH2CService_StartStop(t *testing.T) {
 	ln, err := net.Listen("tcp", ":0")
 	require.NoError(t, err)
 	addr := ln.Addr().String()
-	ln.Close()
+	_ = ln.Close()
 
 	svc := h2c.New()
 	svc.Configure(func(_ *golly.Application) (h2c.Options, error) {
@@ -109,7 +109,7 @@ func TestH2CService_StartStop(t *testing.T) {
 
 	resp, err := client.Get(fmt.Sprintf("http://%s/ping", addr))
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, "HTTP/2.0", resp.Proto, "expected h2c (HTTP/2 cleartext)")
