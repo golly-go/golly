@@ -214,8 +214,7 @@ func CurrentPlugins() *PluginManager {
 }
 
 // GetPlugin retrieves a plugin by name with type safety.
-// Tries context first, if its a golly context it will grab it from that internals application
-// else falls back to global.
+// Accepts any AppTracker: *Application, *Context, or *WebContext.
 //
 // Usage:
 //
@@ -223,23 +222,8 @@ func CurrentPlugins() *PluginManager {
 //	if eventsource != nil {
 //	    eventsource.DoSomething()
 //	}
-func GetPlugin[T Plugin](tracker any, name string) T {
-	// Try context first (for testing)
-	var a *Application
-
-	switch c := tracker.(type) {
-	case *Context:
-		a = c.Application()
-	case *WebContext:
-		a = c.Application()
-	case *Application:
-		a = c
-	default:
-		a = app.Load()
-	}
-
-	// Fallback to global
-	return GetPluginFromApp[T](a, name)
+func GetPlugin[T Plugin](tracker AppTracker, name string) T {
+	return GetPluginFromApp[T](tracker.Application(), name)
 }
 
 // GetPluginFromApp retrieves a plugin by name with type safety.

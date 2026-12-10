@@ -262,29 +262,9 @@ func stopRunningServices(ctx context.Context, app *Application) {
 }
 
 // GetService retrieves a service by name with type safety.
-// Tries context first, then falls back to global.
-func GetService[T Service](tracker any, name string) T {
-	var a *Application
-
-	switch c := tracker.(type) {
-	case *Context:
-		a = c.Application()
-	case *WebContext:
-		a = c.Application()
-	case *Application:
-		a = c
-	case context.Context:
-		// Try to convert to Golly context
-		if gctx, ok := c.(*Context); ok {
-			a = gctx.Application()
-		}
-	}
-
-	if a == nil {
-		a = app.Load()
-	}
-
-	return GetServiceFromApp[T](a, name)
+// Accepts any AppTracker: *Application, *Context, or *WebContext.
+func GetService[T Service](tracker AppTracker, name string) T {
+	return GetServiceFromApp[T](tracker.Application(), name)
 }
 
 // GetServiceFromApp retrieves a service by name directly from an application instance.

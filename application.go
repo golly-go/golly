@@ -17,9 +17,16 @@ var (
 	ErrorFatalCalled              = errors.New("fatal() called")
 )
 
-type ApplicationTracker interface {
+// AppTracker is the minimal interface for anything that can locate a Golly Application.
+// *Application, *Context, and *WebContext all satisfy this interface.
+// Use AppTracker as a parameter type instead of `any` to avoid unsafe type-switches.
+type AppTracker interface {
 	Application() *Application
 }
+
+// ApplicationTracker is kept as an alias for backwards compatibility.
+// Deprecated: use AppTracker.
+type ApplicationTracker = AppTracker
 
 type ApplicationState int
 

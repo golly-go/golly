@@ -72,28 +72,10 @@ func TestGetService(t *testing.T) {
 	wctx.ctx = ctx
 	assert.Equal(t, web, GetService[*WebService](wctx, "web"))
 
-	// From context.Context (using a standard context)
-	assert.Equal(t, web, GetService[*WebService](context.Background(), "web"))
-
-	// From context.Context (using a *Context passed as interface)
-	var stdCtx context.Context = ctx
-	assert.Equal(t, web, GetService[*WebService](stdCtx, "web"))
-
-	// From application tracker itself
+	// From application directly
 	assert.Equal(t, web, GetService[*WebService](testApp, "web"))
 
-	// Unknown tracker type (should fallback to global)
-	assert.Equal(t, web, GetService[*WebService]("unknown", "web"))
-
-	// Fallback to global app
-	// We set the global app for this test
-	oldApp := app.Load()
-	app.Store(testApp)
-	defer app.Store(oldApp)
-
-	assert.Equal(t, web, GetService[*WebService](nil, "web"))
-
-	// Non-existent
+	// Non-existent service name
 	assert.Nil(t, GetService[*WebService](ctx, "none"))
 
 	// Nil app in GetServiceFromApp
